@@ -159,6 +159,7 @@ persistence:
 image:
   repository: grafana/mimir
   tag: "3.2.0"
+outOfOrderTimeWindow: 30m        # 리뷰 반영: 늦게 도착한 샘플 허용 범위
 service:
   port: 8080
 persistence:
@@ -170,6 +171,8 @@ persistence:
 ```yaml
 # templates/configmap.yaml 안의 Mimir 설정 (렌더링 결과)
 multitenancy_enabled: false
+limits:
+  out_of_order_time_window: 30m  # 리뷰 반영 (기본값 0)
 server:
   http_listen_port: 8080
 blocks_storage:
@@ -440,4 +443,7 @@ Tempo는 받을 때(4317)와 꺼내줄 때(3200) 쓰는 포트가 달라서, 쓰
 
 ## 해결하지 못한 문제와 참고
 
-- 저장소를 설치하기 전부터 앱과 Alloy가 떠 있어서, Alloy가 못 보낸 데이터를 쌓아두었다가 다시 보냈습니다. Mimir 설치 직후 이 옛날 데이터가 늦게 도착하면서 `out-of-order samples are not allowed` 경고가 났습니다. 시계열 저장소는 한 시계열에 시간 순서대로만 값을 쌓기 때문이며, `Partial success`로 최신 데이터는 정상 저장됐고, 거절된 것은 Mimir가 없던 시간대의 재시도분이었습니다.
+- **Mimir의 out-of-order 경고 (리뷰 반영)**
+  - 현상: 저장소를 설치하기 전부터 앱과 Alloy가 떠 있어서, Alloy가 못 보낸 데이터를 쌓아두었다가 다시 보냈습니다. Mimir 설치 직후 이 옛날 데이터가 늦게 도착하면서 `out-of-order samples are not allowed` 경고가 났습니다. `Partial success`로 최신 데이터는 정상 저장됐고, 거절된 것은 Mimir가 없던 시간대의 재시도분이었습니다.
+  - 원인: 리뷰에서 저장소의 기본 설정 때문이라는 의견을 받아 확인해 보니, Mimir의 `out_of_order_time_window` 기본값이 `0`이라 이미 더 최근 값이 들어온 시계열에 과거 값이 오면 전부 거절하고 있었습니다. Mimir는 직접 만든 차트라 Helm 값이 아니라 Mimir 자체 기본값이 적용된 것이며, Loki와 Tempo에서는 같은 경고가 없었습니다.
+  - 해결: Mimir 설정의 `limits`에 `out_of_order_time_window: 30m`을 추가해, 30분 이내로 늦게 도착한 샘플은 받도록 바꿨습니다. 허용 범위를 넓힐수록 늦은 데이터를 더 받아주지만, 그만큼 메모리를 더 쓰기 때문에 실제 재시도 지연보다 조금 넉넉한 정도로만 잡았습니다.
