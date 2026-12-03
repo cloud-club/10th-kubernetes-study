@@ -1,0 +1,5 @@
+apiVersion: v2
+name: lgtm
+description: 4주차 실습용 단일 인스턴스 Loki·Grafana·Tempo·Mimir (로컬 파일시스템 + PVC)
+type: application
+version: 0.1.0

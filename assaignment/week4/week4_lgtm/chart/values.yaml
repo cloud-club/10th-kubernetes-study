@@ -1,0 +1,34 @@
+# 이미지 버전과 스토리지 설정을 한곳에 기록한다.
+# storageClass: "" 이면 클러스터 기본 StorageClass(kind는 standard)를 쓴다.
+storageClass: ""
+
+# 실습 편의상 hostPath 기반 PV 권한 문제를 피하려고 root로 실행
+runAsRoot: true
+
+loki:
+  image: grafana/loki:3.5.0
+  port: 3100
+  dataPath: /var/loki          # chunks, tsdb index, wal 이 이 아래에 저장됨
+  storage: 5Gi
+
+tempo:
+  image: grafana/tempo:2.8.0
+  httpPort: 3200
+  otlpGrpcPort: 4317
+  otlpHttpPort: 4318
+  dataPath: /var/tempo         # traces(블록), wal
+  storage: 5Gi
+
+mimir:
+  image: grafana/mimir:2.16.0
+  port: 8080
+  dataPath: /data              # blocks, tsdb, compactor, rules
+  storage: 5Gi
+
+grafana:
+  image: grafana/grafana:12.0.0
+  port: 3000
+  dataPath: /var/lib/grafana   # grafana.db, plugins
+  storage: 2Gi
+  adminUser: admin
+  adminPassword: admin
