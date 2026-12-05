@@ -1,0 +1,190 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-config
+  namespace: observability-client-demo
+data:
+  config.alloy: |
+    // 앱 → Alloy(OTLP gRPC 4317 / HTTP 4318) → 배치 → 신호별 백엔드
+    otelcol.receiver.otlp "default" {
+      grpc { endpoint = "0.0.0.0:4317" }
+      http { endpoint = "0.0.0.0:4318" }
+      output {
+        metrics = [otelcol.processor.batch.default.input]
+        logs    = [otelcol.processor.batch.default.input]
+        traces  = [otelcol.processor.batch.default.input]
+      }
+    }
+
+    otelcol.processor.batch "default" {
+      output {
+        metrics = [otelcol.exporter.otlphttp.mimir.input]
+        logs    = [otelcol.exporter.otlphttp.loki.input]
+        traces  = [otelcol.exporter.otlp.tempo.input]
+      }
+    }
+
+    // Trace → tempo:4317 (OTLP/gRPC)
+    otelcol.exporter.otlp "tempo" {
+      client {
+        endpoint = "tempo:4317"
+        tls { insecure = true }
+      }
+    }
+
+    // Metric → http://mimir:8080/otlp (+ /v1/metrics)
+    otelcol.exporter.otlphttp "mimir" {
+      client { endpoint = "http://mimir:8080/otlp" }
+    }
+
+    // Log → http://loki:3100/otlp (+ /v1/logs)
+    otelcol.exporter.otlphttp "loki" {
+      client { endpoint = "http://loki:3100/otlp" }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alloy
+  namespace: observability-client-demo
+  labels: {app: alloy}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: alloy}
+  template:
+    metadata:
+      labels: {app: alloy}
+    spec:
+      containers:
+        - name: alloy
+          image: grafana/alloy:v1.8.0
+          args: ["run", "/etc/alloy/config.alloy", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/tmp/alloy"]
+          ports:
+            - {name: otlp-grpc, containerPort: 4317}
+            - {name: otlp-http, containerPort: 4318}
+            - {name: ui, containerPort: 12345}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: 12345}
+          volumeMounts:
+            - {name: config, mountPath: /etc/alloy}
+      volumes:
+        - name: config
+          configMap: {name: alloy-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alloy
+  namespace: observability-client-demo
+spec:
+  selector: {app: alloy}
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: 4317}
+    - {name: otlp-http, port: 4318, targetPort: 4318}
+    - {name: ui, port: 12345, targetPort: 12345}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-sdk-app
+  namespace: observability-client-demo
+data:
+  app.py: |
+    import os, random, time, threading, logging, urllib.request
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from opentelemetry import trace, metrics, propagate
+    from opentelemetry._logs import set_logger_provider
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+    
+    # OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318 → 각 exporter가 /v1/traces, /v1/metrics, /v1/logs 를 붙임
+    res = Resource.create({"service.name": os.getenv("OTEL_SERVICE_NAME", "kind-otel-sdk")})
+    
+    trace.set_tracer_provider(TracerProvider(resource=res))
+    trace.get_tracer_provider().add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+    tracer = trace.get_tracer("kind-otel-sdk")
+    
+    metrics.set_meter_provider(MeterProvider(resource=res, metric_readers=[
+        PeriodicExportingMetricReader(OTLPMetricExporter(), export_interval_millis=10000)]))
+    requests_counter = metrics.get_meter("kind-otel-sdk").create_counter(
+        "demo_http_requests", description="handled HTTP requests")
+    
+    lp = LoggerProvider(resource=res)
+    lp.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
+    set_logger_provider(lp)
+    log = logging.getLogger("kind-otel-sdk")
+    log.setLevel(logging.INFO)
+    log.addHandler(LoggingHandler(level=logging.INFO, logger_provider=lp))
+    log.addHandler(logging.StreamHandler())
+    
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            ctx = propagate.extract(dict(self.headers))
+            with tracer.start_as_current_span(f"GET {self.path}", context=ctx, kind=trace.SpanKind.SERVER) as span:
+                span.set_attribute("http.route", self.path)
+                if self.path != "/work":
+                    self.send_response(404); self.end_headers(); return
+                with tracer.start_as_current_span("do-work"):
+                    time.sleep(random.uniform(0.02, 0.15))
+                requests_counter.add(1, {"route": "/work", "method": "GET"})
+                log.info("Handled GET /work")
+                self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":true}\n')
+        def log_message(self, *a): pass
+    
+    def client():
+        time.sleep(5)
+        while True:
+            with tracer.start_as_current_span("client GET /work", kind=trace.SpanKind.CLIENT):
+                headers = {}
+                propagate.inject(headers)
+                try:
+                    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/work", headers=headers), timeout=5).read()
+                except Exception as e:
+                    log.warning("request failed: %s", e)
+            time.sleep(10)
+    
+    threading.Thread(target=client, daemon=True).start()
+    HTTPServer(("0.0.0.0", 8080), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kind-otel-sdk
+  namespace: observability-client-demo
+  labels: {app: kind-otel-sdk}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kind-otel-sdk}
+  template:
+    metadata:
+      labels: {app: kind-otel-sdk}
+    spec:
+      containers:
+        - name: app
+          image: python:3.12-slim
+          command: ["sh", "-c"]
+          args:
+            - pip install -q opentelemetry-sdk==1.27.0 opentelemetry-exporter-otlp-proto-http==1.27.0 && exec python -u /app/app.py
+          env:
+            - {name: OTEL_SERVICE_NAME, value: kind-otel-sdk}
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://alloy:4318"}
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            tcpSocket: {port: 8080}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: app, mountPath: /app}
+      volumes:
+        - name: app
+          configMap: {name: otel-sdk-app}

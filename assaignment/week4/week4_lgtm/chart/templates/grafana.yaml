@@ -1,0 +1,108 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Mimir
+        uid: mimir
+        type: prometheus
+        access: proxy
+        url: http://mimir:{{ .Values.mimir.port }}/prometheus
+        isDefault: true
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki:{{ .Values.loki.port }}
+      - name: Tempo
+        uid: tempo
+        type: tempo
+        access: proxy
+        url: http://tempo:{{ .Values.tempo.httpPort }}
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: loki
+            filterByTraceID: true
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: week4
+        folder: Week4
+        type: file
+        options:
+          path: /var/lib/grafana-dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+data:
+  kind-otel-sdk.json: |-
+{{ .Files.Get "dashboards/kind-otel-sdk.json" | indent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  labels: {app: grafana}
+spec:
+  selector: {app: grafana}
+  ports:
+    - name: http
+      port: 80
+      targetPort: {{ .Values.grafana.port }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: grafana
+  labels: {app: grafana}
+spec:
+  serviceName: grafana
+  replicas: 1
+  selector:
+    matchLabels: {app: grafana}
+  template:
+    metadata:
+      labels: {app: grafana}
+      annotations:
+        checksum/config: {{ .Files.Get "dashboards/kind-otel-sdk.json" | sha256sum | trunc 12 }}
+    spec:
+      {{- if .Values.runAsRoot }}
+      securityContext: {runAsUser: 0, runAsGroup: 0}
+      {{- end }}
+      containers:
+        - name: grafana
+          image: {{ .Values.grafana.image }}
+          env:
+            - {name: GF_SECURITY_ADMIN_USER, value: {{ .Values.grafana.adminUser | quote }}}
+            - {name: GF_SECURITY_ADMIN_PASSWORD, value: {{ .Values.grafana.adminPassword | quote }}}
+            - {name: GF_PATHS_DATA, value: {{ .Values.grafana.dataPath | quote }}}
+            - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+          ports:
+            - containerPort: {{ .Values.grafana.port }}
+          readinessProbe:
+            httpGet: {path: /api/health, port: {{ .Values.grafana.port }}}
+            initialDelaySeconds: 10
+          volumeMounts:
+            - {name: data, mountPath: {{ .Values.grafana.dataPath }}}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning/datasources/datasources.yaml, subPath: datasources.yaml}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml, subPath: dashboards.yaml}
+            - {name: dashboards, mountPath: /var/lib/grafana-dashboards}
+      volumes:
+        - name: provisioning
+          configMap: {name: grafana-provisioning}
+        - name: dashboards
+          configMap: {name: grafana-dashboards}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests: {storage: {{ .Values.grafana.storage }}}

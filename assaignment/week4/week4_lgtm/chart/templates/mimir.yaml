@@ -1,0 +1,105 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mimir-config
+data:
+  mimir.yaml: |
+    target: all
+    multitenancy_enabled: false
+    server:
+      http_listen_port: {{ .Values.mimir.port }}
+      grpc_listen_port: 9095
+      log_level: info
+    blocks_storage:
+      backend: filesystem
+      filesystem:
+        dir: {{ .Values.mimir.dataPath }}/blocks
+      bucket_store:
+        sync_dir: {{ .Values.mimir.dataPath }}/tsdb-sync
+      tsdb:
+        dir: {{ .Values.mimir.dataPath }}/tsdb
+    compactor:
+      data_dir: {{ .Values.mimir.dataPath }}/compactor
+      sharding_ring:
+        kvstore:
+          store: inmemory
+    distributor:
+      ring:
+        instance_addr: 127.0.0.1
+        kvstore:
+          store: inmemory
+    ingester:
+      ring:
+        instance_addr: 127.0.0.1
+        kvstore:
+          store: inmemory
+        replication_factor: 1
+    store_gateway:
+      sharding_ring:
+        replication_factor: 1
+        kvstore:
+          store: inmemory
+    ruler_storage:
+      backend: filesystem
+      filesystem:
+        dir: {{ .Values.mimir.dataPath }}/rules
+    activity_tracker:
+      filepath: {{ .Values.mimir.dataPath }}/metrics-activity.log
+    usage_stats:
+      enabled: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mimir
+  labels: {app: mimir}
+spec:
+  selector: {app: mimir}
+  ports:
+    - name: http
+      port: {{ .Values.mimir.port }}
+      targetPort: {{ .Values.mimir.port }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mimir
+  labels: {app: mimir}
+spec:
+  serviceName: mimir
+  replicas: 1
+  selector:
+    matchLabels: {app: mimir}
+  template:
+    metadata:
+      labels: {app: mimir}
+      annotations:
+        checksum/config: {{ toYaml .Values.mimir | sha256sum | trunc 12 }}
+    spec:
+      {{- if .Values.runAsRoot }}
+      securityContext: {runAsUser: 0, runAsGroup: 0}
+      {{- end }}
+      containers:
+        - name: mimir
+          image: {{ .Values.mimir.image }}
+          args: ["-config.file=/etc/mimir/mimir.yaml"]
+          ports:
+            - containerPort: {{ .Values.mimir.port }}
+          readinessProbe:
+            httpGet: {path: /ready, port: {{ .Values.mimir.port }}}
+            initialDelaySeconds: 20
+          volumeMounts:
+            - {name: config, mountPath: /etc/mimir}
+            - {name: data, mountPath: {{ .Values.mimir.dataPath }}}
+      volumes:
+        - name: config
+          configMap: {name: mimir-config}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests: {storage: {{ .Values.mimir.storage }}}

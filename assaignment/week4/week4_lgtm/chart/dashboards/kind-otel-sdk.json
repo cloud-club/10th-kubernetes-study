@@ -1,0 +1,32 @@
+{
+  "uid": "kind-otel-sdk",
+  "title": "kind-otel-sdk (Metrics · Logs · Traces)",
+  "schemaVersion": 39,
+  "time": {"from": "now-1h", "to": "now"},
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Metric · Mimir — demo_http_requests",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "mimir"},
+      "targets": [{"refId": "A", "datasource": {"type": "prometheus", "uid": "mimir"},
+                   "expr": "demo_http_requests{job=\"kind-otel-sdk\"}"}]
+    },
+    {
+      "id": 2, "type": "logs", "title": "Log · Loki — Handled GET /work",
+      "gridPos": {"x": 0, "y": 8, "w": 24, "h": 9},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
+      "targets": [{"refId": "A", "datasource": {"type": "loki", "uid": "loki"},
+                   "expr": "{service_name=\"kind-otel-sdk\"} |= \"Handled GET /work\""}]
+    },
+    {
+      "id": 3, "type": "table", "title": "Trace · Tempo — service.name = kind-otel-sdk",
+      "gridPos": {"x": 0, "y": 17, "w": 24, "h": 9},
+      "datasource": {"type": "tempo", "uid": "tempo"},
+      "targets": [{"refId": "A", "datasource": {"type": "tempo", "uid": "tempo"},
+                   "queryType": "traceql", "limit": 20, "tableType": "traces",
+                   "query": "{resource.service.name=\"kind-otel-sdk\"}"}]
+    }
+  ]
+}
